@@ -10,8 +10,13 @@ use enfusion_pak::{
     vfs::async_vfs::{AsyncOverlayFS, AsyncVfsPath},
 };
 use futures::StreamExt;
+use line_index::LineCol;
+use tower_lsp_server::{LspService, Server};
 use tree_sitter::{Language, Node, Parser};
 
+use crate::lang_server::Backend;
+
+mod lang_server;
 mod wrapper;
 
 unsafe extern "C" {
@@ -49,18 +54,23 @@ pub async fn read_file_data(path: &AsyncVfsPath) -> Option<Vec<u8>> {
     Some(file_data)
 }
 
-fn find_errors(node: &Node, source: &str) {
+fn find_errors(node: &Node, source: &str) -> bool {
+    let mut found = false;
+
     if node.is_error() {
         let pos = node.start_position();
         let text = &source[node.byte_range()];
         println!("Error at {}:{}: {:?}", pos.row + 1, pos.column + 1, text);
+        found = true;
     }
 
     for i in 0..node.child_count() {
         if let Some(child) = node.child(i) {
-            find_errors(&child, source);
+            found |= find_errors(&child, source);
         }
     }
+
+    found
 }
 
 /// LSP
@@ -72,7 +82,7 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> color_eyre::Result<()> {
     let args = Args::parse();
 
     // Get the language
@@ -99,28 +109,113 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>()
         .await;
 
+    let mut classes = Vec::new();
+
     for file in source_files.iter().flatten() {
         let data = read_file_data(file)
             .await
             .with_context(|| format!("reading file {}", file.as_str()))
             .expect("failed to read file");
 
-        let source_code = std::str::from_utf8(data.as_slice()).expect("failed to parse UTF-8 text");
+        let Ok(source_code) = std::str::from_utf8(data.as_slice()) else {
+            continue;
+            // std::fs::write("bad.bin", data.as_slice()).expect("failed to write bad.bin");
+            // panic!("failed to parse UTF8 text. data was written to bad.bin");
+        };
+
+        let line_index = line_index::LineIndex::new(source_code);
 
         let tree = parser.parse(source_code, None).unwrap();
 
         let root = tree.root_node();
+        let mut doc_lines = Vec::new();
+        for i in 0..root.child_count() {
+            let Some(child) = root.child(i) else {
+                continue;
+            };
 
-        // Debug information
-        if root.has_error() {
-            println!("{}", file.as_str());
-            println!("Root has error: {}", root.has_error());
-            find_errors(&root, source_code);
-            println!();
-            println!("{source_code}");
-            break;
+            match child.grammar_name() {
+                "decl_class" => {
+                    let Some(typename) = child.child_by_field_name("typename") else {
+                        continue;
+                    };
+
+                    let documentation = if doc_lines.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            doc_lines
+                                .iter()
+                                .map(|line: &Node<'_>| {
+                                    source_code[line.byte_range()][3..].trim().to_string()
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    };
+
+                    classes.push((
+                        source_code[typename.byte_range()].to_string(),
+                        documentation,
+                    ));
+                    doc_lines.clear();
+                }
+                "doc_line" => {
+                    doc_lines.push(child);
+                }
+                _ => {
+                    doc_lines.clear();
+                    continue;
+                }
+            }
         }
+
+        // // Debug information
+        // if root.has_error() {
+        //     match file.as_str() {
+        //         "/scripts/Game/game.c"
+        //         | "/scripts/GameCode/Components/SCR_DamageManagerComponent.c"
+        //         | "/scripts/Game/generated/Components/DamageManagerComponent.c"
+        //         | "/scripts/Game/DataCollection/SCR_DataCollectorCommunicationComponent.c"
+        //         | "/scripts/Game/generated/DamageEffects/BaseDamageEffect.c" => {
+        //             continue;
+        //         }
+        //         _ => {}
+        //     }
+
+        //     println!("Error detected");
+
+        //     println!("{}", file.as_str());
+        //     // println!("{}", root.to_sexp());
+
+        //     // for i in 0..root.child_count() {
+        //     //     let Some(child) = root.child(i) else {
+        //     //         continue;
+        //     //     };
+
+        //     //     if child.kind() == "decl_class" {
+        //     //         let Some(class_name_node) = child.child_by_field_name("typename") else {
+        //     //             continue;
+        //     //         };
+
+        //     //         let class_name =
+        //     //             &source_code[class_name_node.start_byte()..class_name_node.end_byte()];
+        //     //         panic!("{class_name}");
+        //     //     }
+        //     // }
+        //     if !find_errors(&root, source_code) {
+        //         // println!("{}", root.to_sexp());
+        //     }
+        //     println!();
+        //     println!("{source_code}");
+        //     break;
+        // }
     }
+
+    let stdin = tokio::io::stdin();
+    let stdout = tokio::io::stdout();
+
+    let (service, socket) = LspService::new(|client| Backend::new(client, classes));
+    Server::new(stdin, stdout, socket).serve(service).await;
 
     Ok(())
 }

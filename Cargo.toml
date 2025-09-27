@@ -8,10 +8,13 @@ async-std = "1.13.2"
 async-trait = "0.1.89"
 clap = { version = "4.5.48", features = ["derive"] }
 color-eyre = "0.6.5"
-enfusion_pak = { version = "0.1.0", features = ["async_vfs"] }
+doxygen-rs = "0.4.2"
+enfusion_pak = { version = "0.2.0", features = ["async_vfs"] }
 futures = "0.3.31"
+line-index = "0.1.2"
 memmap2 = "0.9.8"
-tokio = { version = "1.47.1", features = ["fs", "rt", "rt-multi-thread", "macros"] }
+tokio = { version = "1.47.1", features = ["fs", "rt", "rt-multi-thread", "macros", "io-util", "io-std"] }
+tower-lsp-server = "0.22.1"
 tree-sitter = "0.25.10"
 
 [build-dependencies]
