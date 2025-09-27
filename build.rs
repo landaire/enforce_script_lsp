@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn main() {
     let base_dir = Path::new("/Users/lander/src/tree-sitter-enforce");
