@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod document;
+mod extensions;
 mod lang_server;
 mod wrapper;
 
