@@ -13,9 +13,11 @@ enfusion_pak = { version = "0.2.0", features = ["async_vfs"] }
 futures = "0.3.31"
 line-index = "0.1.2"
 memmap2 = "0.9.8"
+ropey = "1.6.1"
 tokio = { version = "1.47.1", features = ["fs", "rt", "rt-multi-thread", "macros", "io-util", "io-std"] }
 tower-lsp-server = "0.22.1"
 tree-sitter = "0.25.10"
+walkdir = "2.5.0"
 
 [build-dependencies]
 cc="*"

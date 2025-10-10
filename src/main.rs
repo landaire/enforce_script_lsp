@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,8 +15,12 @@ use line_index::LineCol;
 use tower_lsp_server::{LspService, Server};
 use tree_sitter::{Language, Node, Parser};
 
-use crate::lang_server::Backend;
+use crate::{
+    document::Document,
+    lang_server::{Backend, DocumentLocation, PakFilePath, PakSource},
+};
 
+mod document;
 mod lang_server;
 mod wrapper;
 
@@ -85,13 +90,6 @@ struct Args {
 async fn main() -> color_eyre::Result<()> {
     let args = Args::parse();
 
-    // Get the language
-    let language = unsafe { tree_sitter_enforce() };
-
-    // Create parser
-    let mut parser = Parser::new();
-    parser.set_language(&language)?;
-
     let vfs = load_pak_files(&args.data_dir).await?;
 
     let source_files = vfs
@@ -109,7 +107,8 @@ async fn main() -> color_eyre::Result<()> {
         .collect::<Vec<_>>()
         .await;
 
-    let mut classes = Vec::new();
+    let pak_source = PakSource("Game".to_string());
+    let mut documents = HashMap::new();
 
     for file in source_files.iter().flatten() {
         let data = read_file_data(file)
@@ -123,51 +122,14 @@ async fn main() -> color_eyre::Result<()> {
             // panic!("failed to parse UTF8 text. data was written to bad.bin");
         };
 
-        let line_index = line_index::LineIndex::new(source_code);
+        let Some(document) = Document::from_str(source_code) else {
+            continue;
+        };
 
-        let tree = parser.parse(source_code, None).unwrap();
-
-        let root = tree.root_node();
-        let mut doc_lines = Vec::new();
-        for i in 0..root.child_count() {
-            let Some(child) = root.child(i) else {
-                continue;
-            };
-
-            match child.grammar_name() {
-                "decl_class" => {
-                    let Some(typename) = child.child_by_field_name("typename") else {
-                        continue;
-                    };
-
-                    let documentation = if doc_lines.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            doc_lines
-                                .iter()
-                                .map(|line: &Node<'_>| {
-                                    source_code[line.byte_range()][3..].trim().to_string()
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                    };
-
-                    classes.push((
-                        source_code[typename.byte_range()].to_string(),
-                        documentation,
-                    ));
-                    doc_lines.clear();
-                }
-                "doc_line" => {
-                    doc_lines.push(child);
-                }
-                _ => {
-                    doc_lines.clear();
-                    continue;
-                }
-            }
-        }
+        documents.insert(
+            DocumentLocation::PakFile(pak_source.clone(), PakFilePath(file.as_str().to_string())),
+            document,
+        );
 
         // // Debug information
         // if root.has_error() {
@@ -214,7 +176,7 @@ async fn main() -> color_eyre::Result<()> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
 
-    let (service, socket) = LspService::new(|client| Backend::new(client, classes));
+    let (service, socket) = LspService::new(|client| Backend::new(client, documents));
     Server::new(stdin, stdout, socket).serve(service).await;
 
     Ok(())
